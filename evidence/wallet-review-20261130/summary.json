@@ -1,0 +1,21 @@
+{
+  "date": "2026-11-30",
+  "base_commit": "c9d504d",
+  "source_sha256": {
+    "apps/web/app.js": "1d3430a2dd17e8e6acc786f0425d747aef875fe4039dfb1f97464b7315b9d339",
+    "scripts/wallet_review_test.cjs": "19f24e351c1d9b8c43fd9f41a976e1e97e274480191fe7b06449242213de7cc0",
+    "scripts/wallet_context_test.cjs": "cbed5d2d6b45b028907b6ba3afaf83f37e08162d49daed14b72d9139e1b37c43"
+  },
+  "scope": "WSL local Node VM regressions and Chromium with ephemeral Anvil; no public signing or deployment",
+  "wallet_regressions": {
+    "status": "PASSED",
+    "new_cases": 5,
+    "existing_cases": 5
+  },
+  "local_browser_integration": {
+    "status": "PASSED",
+    "local_script_transactions": 28
+  },
+  "public_hosted_wallet": "NOT_RUN",
+  "independent_audit": "NOT_RUN"
+}

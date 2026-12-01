@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 const MAX=(1n<<256n)-1n;
-let config,selectors,wallet,account,pending,busy=false,epoch=0;
+let config,selectors,wallet,account,pending,busy=false,epoch=0,reviewVersion=0;
 const words=values=>values.map(v=>BigInt(v).toString(16).padStart(64,'0')).join('');
 const data=(signature,values=[])=>'0x'+selectors[signature]+words(values);
 const show=text=>{$('status').textContent=text;};
@@ -33,12 +33,17 @@ async function approve(token,amount){
  await send(token,'approve(address,uint256)',[config.vault,amount]);
 }
 async function refresh(){
+ const refreshEpoch=epoch;
+ const refreshAccount=account;
+ if(!refreshAccount)return false;
  await checkNetwork();
  const readV=(sig,args=[])=>read(config.vault,sig,args);
  const [assets,cash,apr,loss,shares,collateral,debt,health]=await Promise.all([
  readV('totalAssets()'),readV('cash()'),readV('borrowRate()'),readV('cumulativeBadDebt()'),
- readV('balanceOf(address)',[account]),readV('collateralOf(address)',[account]),
- readV('debtOf(address)',[account]),readV('healthFactor(address)',[account])]);
+ readV('balanceOf(address)',[refreshAccount]),readV('collateralOf(address)',[refreshAccount]),
+ readV('debtOf(address)',[refreshAccount]),readV('healthFactor(address)',[refreshAccount])]);
+ // A response belongs to the wallet context that started it.
+ if(refreshEpoch!==epoch||refreshAccount!==account)return false;
  $('assets').textContent=fmt(assets,config.loanDecimals)+' '+config.loanSymbol;
  $('cash').textContent=fmt(cash,config.loanDecimals)+' '+config.loanSymbol;
  $('apr').textContent=fmt(apr/10n**14n,2)+'%';
@@ -48,15 +53,23 @@ async function refresh(){
  $('debt').textContent=fmt(debt,config.loanDecimals)+' '+config.loanSymbol;
  $('health').textContent=health===MAX?'Debt free':fmt(health,18);
  $('network').textContent=config.chainId===31337?'Local demonstration · Anvil':'Base Sepolia · Test tokens';
+ return true;
 }
-function invalidate(){pending=null;$('confirm').hidden=true;$('quote').textContent='';}
+function invalidate(){reviewVersion++;pending=null;$('confirm').hidden=true;$('quote').textContent='';}
 async function review(){
- await checkNetwork();invalidate();
+ invalidate();
+ const version=reviewVersion;
+ const reviewEpoch=epoch;
+ const reviewAccount=account;
+ if(!reviewAccount)throw Error('Connect a wallet before reviewing.');
  const action=$('action').value;
+ const amountText=$('amount').value;
+ const borrowerText=$('borrower').value.trim();
+ await checkNetwork();
  const collateral=['addCollateral','removeCollateral'].includes(action);
  const signature={deposit:'deposit(uint256,uint256)',withdraw:'withdraw(uint256,uint256)',redeem:'redeem(uint256,uint256)',addCollateral:'addCollateral(uint256)',removeCollateral:'removeCollateral(uint256)',borrow:'borrow(uint256)',repay:'repay(address,uint256,uint256)',liquidate:'liquidate(address,uint256,uint256,uint256)'}[action];
  let amount,args,approval;
- if(!['redeem','repay','liquidate'].includes(action))amount=units($('amount').value,collateral?config.collateralDecimals:config.loanDecimals);
+ if(!['redeem','repay','liquidate'].includes(action))amount=units(amountText,collateral?config.collateralDecimals:config.loanDecimals);
  if(action==='deposit'){
  const quote=await read(config.vault,'previewDeposit(uint256)',[amount]);if(quote===0n)throw Error('Amount is too small to mint a share.');
  args=[amount,quote*995n/1000n];approval=[config.loan,amount];
@@ -64,11 +77,11 @@ async function review(){
  const [s,a]=await Promise.all([read(config.vault,'totalSupply()'),read(config.vault,'totalAssets()')]);
  if(a===0n)throw Error('No assets available.');args=[amount,((amount*s+a-1n)/a)*1005n/1000n+1n];
  }else if(action==='redeem'){
- const shares=await read(config.vault,'balanceOf(address)',[account]);if(shares===0n)throw Error('No shares to redeem.');
+ const shares=await read(config.vault,'balanceOf(address)',[reviewAccount]);if(shares===0n)throw Error('No shares to redeem.');
  const [s,a]=await Promise.all([read(config.vault,'totalSupply()'),read(config.vault,'totalAssets()')]);
  args=[shares,(shares*a/s)*995n/1000n];
  }else if(action==='repay'||action==='liquidate'){
- const borrower=action==='repay'?account:$('borrower').value.trim();
+ const borrower=action==='repay'?reviewAccount:borrowerText;
  if(!/^0x[0-9a-fA-F]{40}$/.test(borrower))throw Error('Enter a valid borrower address.');
  const [shares,debt]=await Promise.all([read(config.vault,'debtShares(address)',[borrower]),read(config.vault,'debtOf(address)',[borrower])]);
  if(shares===0n)throw Error('This position has no debt.');
@@ -82,7 +95,9 @@ async function review(){
  }else args=[borrower,shares,maximum];
  approval=[config.loan,maximum];
  }else {args=[amount];if(action==='addCollateral')approval=[config.collateral,amount];}
- pending={signature,args,approval,account,epoch};
+ // Input changes and newer reviews invalidate outstanding asynchronous quotes.
+ if(version!==reviewVersion||reviewEpoch!==epoch||reviewAccount!==account)return;
+ pending={signature,args,approval,account:reviewAccount,epoch:reviewEpoch};
  $('quote').textContent=action==='repay'?'Repay all debt. Token approval is capped at the quoted debt plus 0.5%.':action==='redeem'?'Redeem all shares. Final proceeds depend on available liquidity.':action==='liquidate'?'Liquidate the quoted unhealthy position. The loan-token spending cap is '+fmt(args[2],config.loanDecimals)+' '+config.loanSymbol+'.':$('action').selectedOptions[0].text+': '+fmt(amount,collateral?config.collateralDecimals:config.loanDecimals)+' '+(collateral?config.collateralSymbol:config.loanSymbol)+'.';
  $('confirm').hidden=false;
 }
@@ -95,7 +110,7 @@ async function execute(){
  if(p.approval)await approve(...p.approval);
  if(p.epoch!==epoch||p.account!==account)throw Error('Wallet changed. Review again.');
  await send(config.vault,p.signature,p.args);
- invalidate();await refresh();show('Action confirmed. Your position is up to date.');
+ invalidate();if(await refresh())show('Action confirmed. Your position is up to date.');
  }finally{busy=false;$('execute').disabled=!account;$('confirm').disabled=false;}
 }
 const guarded=fn=>async()=>{try{await fn();}catch(e){show(e.shortMessage||e.message||'Wallet request failed.');}};
@@ -117,6 +132,6 @@ $('connect').onclick=guarded(async()=>{
  await checkNetwork();[account]=await rpc('eth_requestAccounts');if(!account)throw Error('No wallet account selected.');
  epoch++;invalidate();$('connect').textContent=account.slice(0,6)+'…'+account.slice(-4);$('execute').disabled=false;
  if(wallet.on){wallet.on('accountsChanged',()=>{epoch++;account=null;invalidate();$('execute').disabled=true;show('Wallet account changed. Reconnect to refresh.');});wallet.on('chainChanged',()=>{epoch++;account=null;invalidate();$('execute').disabled=true;show('Network changed. Reconnect to refresh.');});}
- await refresh();show('Wallet connected. Review an action before confirming it.');
+ if(await refresh())show('Wallet connected. Review an action before confirming it.');
 });
 try{const [c,s]=await Promise.all([fetch('config.json').then(r=>r.json()),fetch('selectors.json').then(r=>r.json())]);if(!/^0x[0-9a-fA-F]{40}$/.test(c.vault))throw Error('No deployment');config=c;selectors=s;const network=c.chainId===31337?'Local demonstration · Anvil':'Base Sepolia · Test tokens';$('network').textContent=network;show((c.chainId===31337?'Local':'Base Sepolia')+' market ready. Connect a wallet to view your position.');}catch{show('No deployment configured. Run scripts/local_smoke.py first.');}
