@@ -3,7 +3,7 @@ const MAX=(1n<<256n)-1n;
 let config,selectors,wallet,account,pending,busy=false,epoch=0,reviewVersion=0;
 const words=values=>values.map(v=>BigInt(v).toString(16).padStart(64,'0')).join('');
 const data=(signature,values=[])=>'0x'+selectors[signature]+words(values);
-const show=text=>{$('status').textContent=text;};
+const show=text=>{$('status').textContent=text;const hint=$('connection-status');if(hint)hint.textContent=text;};
 const fmt=(n,d=6)=>{n=BigInt(n);const scale=10n**BigInt(d);const f=(n%scale).toString().padStart(d,'0').slice(0,6).replace(/0+$/,'');return (n/scale).toString()+(f?'.'+f:'');};
 function units(text,d){if(!/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(text))throw Error('Enter a positive decimal amount.');const [a,b='']=text.split('.');if(b.length>d)throw Error('Too many decimal places.');const n=BigInt(a)*10n**BigInt(d)+BigInt(b.padEnd(d,'0')||'0');if(n<=0n||n>MAX)throw Error('Amount out of range.');return n;}
 async function rpc(method,params=[]){return wallet.request({method,params});}
@@ -129,7 +129,26 @@ $('execute').onclick=guarded(review);$('confirm').onclick=guarded(execute);
 $('connect').onclick=guarded(async()=>{
  if(!config)throw Error('No deployment configured. Run the local demo first.');
  wallet=window.ethereum;if(!wallet)throw Error('Install an EIP-1193 wallet to continue.');
- await checkNetwork();[account]=await rpc('eth_requestAccounts');if(!account)throw Error('No wallet account selected.');
+ $('connect').disabled=true;
+ show('Open your wallet extension to approve the connection.');
+ let selected;
+ try {
+   [selected]=await rpc('eth_requestAccounts');
+   if(!selected)throw Error('No wallet account selected.');
+   if(BigInt(await rpc('eth_chainId'))!==BigInt(config.chainId)){
+     show('Approve the network switch in your wallet.');
+     await rpc('wallet_switchEthereumChain',[{chainId:'0x'+BigInt(config.chainId).toString(16)}]);
+   }
+   await checkNetwork();
+ } catch(error) {
+   if(error.code===-32002)throw Error('A wallet request is already pending. Open the wallet extension to finish or cancel it.');
+   if(error.code===4001)throw Error('Wallet request cancelled. Click Connect wallet to try again.');
+   if(error.code===4902)throw Error('Add Base Sepolia Testnet (chain 84532) in your wallet, then reconnect.');
+   throw error;
+ } finally {
+   $('connect').disabled=false;
+ }
+ account=selected;
  epoch++;invalidate();$('connect').textContent=account.slice(0,6)+'…'+account.slice(-4);$('execute').disabled=false;
  if(wallet.on){wallet.on('accountsChanged',()=>{epoch++;account=null;invalidate();$('execute').disabled=true;show('Wallet account changed. Reconnect to refresh.');});wallet.on('chainChanged',()=>{epoch++;account=null;invalidate();$('execute').disabled=true;show('Network changed. Reconnect to refresh.');});}
  if(await refresh())show('Wallet connected. Review an action before confirming it.');
